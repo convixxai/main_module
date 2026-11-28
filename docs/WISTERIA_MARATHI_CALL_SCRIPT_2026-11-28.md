@@ -1,113 +1,62 @@
 # Wisteria outbound call script (Marathi, female voice)
 
 JND Construction, Wisteria Wing B, Katraj-Mumbai Bypass, Pune. Agent "Wisteria Outbound",
-tenant `9c6aa450-ba0a-467b-af92-1d67f465d3ee`. Written 2026-11-28.
+tenant `9c6aa450-ba0a-467b-af92-1d67f465d3ee`. Updated 2026-11-28 (conversational version, same pattern as the
+UCB / Benetton calls). The full agent prompt in use: [`wisteria/agent_prompt_marathi_2026-11-28.txt`](wisteria/agent_prompt_marathi_2026-11-28.txt).
 
-**Goal of every call:** book a site visit; if not, fix a callback from the sales executive.
+**Goal of every call:** a site visit; if not, a callback from the sales executive.
 
-**How the parts are used**
+## Where each part lives
 
-| Part | Where it goes | Who speaks it |
+| Part | Where | Needed in the SaaS campaign form? |
 |---|---|---|
-| Opening | The campaign's **script** field (and the agent's greeting) | Played as soon as the call connects |
-| Body | Agent system prompt (call flow steps 2 to 4) | The bot, one turn at a time, after the customer replies |
-| Close | Agent system prompt (CLOSE section) | The bot, at the end of the call |
+| Opening | Agent greeting (and, optionally, the campaign's opening line) | Optional: empty plays the agent greeting |
+| Body | Agent prompt (call flow, one step per customer reply) | No: leave empty |
+| Close | Agent prompt (anything-else check, then goodbye; the call hangs up by itself) | No: leave empty |
 
-Rules for every line (they are read aloud by the voice, word for word):
+## How the call sounds
 
-- Female forms only: बोलतेय, करते, सांगते, पाठवते.
-- Numbers in words ("एक कोटी चाळीस लाख", "बाराशे सत्तर square feet", "थ्री बीएचके"), no digits or symbols.
-- One idea per turn, then one question, then stop and listen.
-- The opening must end with a question. If it keeps talking after the question, the customer cannot answer
-  and says "Hello", and the bot starts over (seen on the 2026-11-28 17:42 test call with the "Testing2" script).
+A conversation, not a reading: one short line and one question per turn, information given bit by bit, at most two
+selling points unless the customer asks. Female forms only (बोलतेय, करते, पाठवते). Numbers in words.
 
----
+## Flow
 
-## 1. Opening (campaign script)
-
-Put **only this** in the campaign script field. About 8 seconds, ends with a question.
+**1. Opening** (played when the call connects)
 
 > नमस्कार, मी JND Construction कडून बोलतेय. कात्रज बायपासवरच्या आमच्या Wisteria project बद्दल सांगायचं होतं. एक मिनिट बोलू शकते का?
 
-What happens next:
+**2. One question**
 
-| Customer says | Bot does |
+> छान! तुम्ही सध्या पुण्यात घर बघताय का?
+
+**3. Paths** (one line per turn)
+
+| Customer | Bot |
 |---|---|
-| हो / बोला / ठीक आहे | Body, part one (pitch) |
-| Only "हॅलो", or unclear | Short re-intro: "हॅलो, मी JND Construction कडून बोलतेय, Wisteria project बद्दल. एक मिनिट बोलू शकते का?" |
-| कोण बोलतंय? | One line from the opening, then asks again if they have a minute |
-| Busy | Close: busy |
-| Not interested | Close: not interested |
+| Looking for a home | "मस्त! आमच्याकडे कात्रज बायपासवर थ्री बीएचके flats आहेत, study room सोबत. तुम्ही थ्री बीएचके बघताय का?" then one selling point and "एकदा site बघायला यायला आवडेल का?" |
+| Asks price | "Price एक कोटी चाळीस लाख आहे, आणि negotiation ला scope आहे. Site वर sales manager best price सांगतील. एकदा visit करायला आवडेल का?" |
+| Wants one or two बीएचके | "सध्या फक्त थ्री बीएचके available आहे, पण तो spacious आहे, study room सोबत. एकदा बघायला आवडेल का?" |
+| Shop / investment | "आमच्याकडे main road वर एकोणीस shops पण आहेत… तुम्ही business साठी बघताय की investment साठी?" |
+| Too expensive | "Price negotiable आहे… या weekend ला visit करायला जमेल का?" |
+| Not now / thinking | "काही हरकत नाही. Brochure आणि floor plan WhatsApp वर पाठवू का?" then "दोन दिवसांनी परत call केला तर चालेल का?" |
+| Busy | "काही हरकत नाही. परत call करायला कधी सोयीचं होईल?" then goodbye |
+| Not interested / don't call | Sorry line, then goodbye (no "anything else") |
 
----
+**4. Book the visit** (one question per turn): day, then time (any time is accepted), then the name once, then
+"छान, तुमची site visit <दिवस आणि वेळ> ला ठरली आहे. आमचे executive आधी call करून location पाठवतील."
 
-## 2. Body
+**5. Close**
 
-### Part one: pitch (one turn)
+1. "अजून काही मदत करू शकते का?" (once; a question gets a one-line answer and one more "अजून काही?").
+2. After "नाही / बस / thank you": the goodbye, and nothing after it (the call hangs up by itself):
+   - visit booked: "Thank you! आम्ही तुमची वाट पाहू. तुमचा दिवस छान जावो!"
+   - otherwise: "Thank you, तुमचा दिवस छान जावो!"
+3. No "anything else" for busy, not interested, don't call, wrong number, silence or an angry customer.
+4. A "हॅलो" after the conversation started: "हो, बोला. अजून काही मदत करू शकते का?" (never a second introduction).
 
-> Wisteria अगदी highway bypass वरच आहे, त्यामुळे connectivity एकदम छान आहे. समोर अभिनव स्कूल, जवळ पोदार स्कूल, आणि society मध्ये clubhouse, gym आणि मुलांसाठी play area आहे. तुम्ही पुण्यात थ्री बीएचके flat बघताय का?
+## Tested (simulated, gpt-4.1-mini, 2026-11-28)
 
-### Part two: flat details and price (when interested, or when they ask the price)
-
-> आमचे थ्री बीएचके flats साधारण बाराशे सत्तर square feet चे आहेत, study room सोबत. Price एक कोटी चाळीस लाख आहे, आणि negotiation ला scope आहे. Site बघायला यायला आवडेल का?
-
-### Part three: their need
-
-| Customer | Bot says |
-|---|---|
-| Yes to a visit | "तुमचं नाव सांगाल का?" then Part four |
-| Wants one or two बीएचके | "सध्या फक्त थ्री बीएचके available आहे. मोठा थ्री बीएचके तुमच्या family ला योग्य वाटेल का?" (still no: Close, not interested) |
-| Shop, business or investment | "आमच्याकडे main road वर एकोणीस shops पण आहेत, प्रत्येकाला mezzanine floor सोबत. तुम्ही business साठी बघताय की investment साठी?" then Part four (shop visit) |
-| Too expensive, lower budget | "सांगितल्याबद्दल thank you. Price negotiable आहे, त्यामुळे site वर sales manager सोबत बोलणं useful ठरेल. या weekend ला visit करायला जमेल का?" |
-| Needs time, will ask family | "जरूर. Brochure आणि floor plan WhatsApp वर पाठवू का?" Family visit: "शनिवारी किंवा रविवारी सगळे मिळून येऊ शकाल का?" |
-| Other question | Short answer from the facts and the knowledge base, then back to the visit |
-
-### Part four: book the visit
-
-> Site कात्रज बायपासवर, Flying Panda Theme Park जवळ, अभिनव स्कूल समोर आहे. तुम्हाला कोणता दिवस आणि वेळ सोयीची आहे?
-
-- Only a day given: "किती वाजता येऊ शकाल?" (once)
-- Only a time given: asks the day once
-- Day and time given: Close, visit booked
-- Not now: offers a sales executive callback and asks the time, then Close, callback
-
----
-
-## 3. Close
-
-Before the final thank-you the bot asks **once** "अजून काही मदत करू शकते का?", except for not interested,
-don't call again, wrong number, silence or an angry customer.
-
-| Outcome | Bot says |
-|---|---|
-| Visit booked | "छान, तुमची site visit <दिवस आणि वेळ> ला ठरली आहे. आमचे executive तुम्ही येण्याआधी call करून location पाठवतील. अजून काही मदत करू शकते का?" |
-| Callback | "ठीक आहे, आमचे sales executive तुम्हाला <वेळ> ला call करतील. अजून काही मदत करू शकते का?" |
-| Brochure | "ठीक आहे, brochure आणि floor plan WhatsApp वर पाठवते. दोन दिवसांनी परत call केला तर चालेल का?" |
-| Busy | "काही हरकत नाही. परत call करायला कधी सोयीचं होईल?" then "ठीक आहे, तेव्हा call करते. Thank you!" |
-| Not interested | "ठीक आहे, disturb केल्याबद्दल sorry. Thank you, तुमचा दिवस छान जावो!" |
-| Don't call again (only when clearly asked) | "Sorry, तुमची request note केली आहे, परत call येणार नाही. Thank you." |
-| Wrong number | "Sorry, चुकून call लागला. Thank you." |
-| Silence | "हॅलो, ऐकू येतंय का?" (once), then "Thank you." |
-
-**Last line of every call** (after "अजून काही मदत करू शकते का?" gets a no, नाही, बस or thank you):
-
-> Thank you, तुमचा दिवस छान जावो!
-
-If they ask a question instead, the bot answers it, asks "अजून काही?" once more, then ends. At most twice per call.
-
----
-
-## Escalation and honesty (any part of the call)
-
-- Discount, final price, legal papers, loan approval, booking or token, wants a person, upset customer, anything
-  not known: "माझ्याकडे ती माहिती आत्ता नाहीये, आमचे sales executive तुम्हाला exact details सोबत call करतील. कोणती वेळ सोयीची आहे?"
-- Sincerely asked if this is an AI: "हो, मी JND Construction ची AI assistant आहे. माहिती सांगू शकते आणि visit किंवा sales team चा call arrange करू शकते."
-- "माझा number कुठून मिळाला?": "तुमचा number आमच्या enquiry list मध्ये पुण्यातल्या properties साठी होता. Call नको असेल तर लगेच काढून टाकते."
-
-## Setup checklist
-
-1. Campaign script field: the Opening line only.
-2. Agent greeting (used when there is no campaign script): the same Opening line.
-3. Agent system prompt: the full prompt built from this script (call flow, facts, strict rules).
-4. For Marathi only: set the tenant's allowed languages to `mr-IN` only, otherwise the automatic language
-   switch can still move the call to Hindi or English.
+- Visit: opening, "घर बघताय का?", 3 BHK, price, visit, day, a 9 pm time accepted, name, confirmation,
+  anything else, goodbye (auto hang-up).
+- Busy: asked for a callback time.
+- Not now: brochure on WhatsApp, callback in two days, anything else, goodbye (auto hang-up).

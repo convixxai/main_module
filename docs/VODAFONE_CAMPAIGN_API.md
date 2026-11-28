@@ -158,6 +158,8 @@ Save `campaign.id` and use it for status, leads, start, pause and delete. Show `
 | `name` | Campaign name **(required)** | Shown in reports. Vodafone shortens it to 50 characters. |
 | `phone_numbers` | Numbers to call **(required to start)** | One per line, or upload a file. Can be added later. |
 | `script_text` | Opening line **(optional)** | Only the first line the bot says when the customer picks up: 1 or 2 short sentences ending with a question, e.g. "…एक मिनिट बोलू शकते का?". Do not paste the pitch or the goodbye here: they go in the agent prompt. **If you added the script in the agent prompt, ignore this field** (the agent's greeting is played). |
+| (none) | Body / pitch **(optional, not needed)** | Leave empty. The agent prompt tells the bot what to say, step by step, from the customer's replies. **If you added the script in the agent prompt, ignore this field.** Do not send it to the API: it is never played (only the opening is). |
+| (none) | Closing **(optional, not needed)** | Leave empty. The agent prompt ends the call (an "anything else?" check, then the goodbye), and the call hangs up by itself after the goodbye. **If you added the script in the agent prompt, ignore this field.** Do not send it to the API. |
 | `language_code` | Call language **(optional)** | Default: your account's default language. **If the agent prompt already sets the language, ignore this field.** |
 | `agent_id` | Agent **(optional)** | Default: the number's default agent. Pick the agent whose prompt has the call script. |
 | `phone_number_id` | Calling number **(optional)** | Default: your Vodafone number. |
@@ -165,6 +167,11 @@ Save `campaign.id` and use it for status, leads, start, pause and delete. Show `
 | `dial_timeout_seconds`, `retry_*` | Ringing time and retries **(optional)** | Default: 15 s ringing, no retries. |
 
 Put a short note above the optional fields: **"If you added the script in the agent prompt, ignore these fields."**
+
+Every script field is optional. When the agent prompt holds the whole call (as for Wisteria and UCB), a campaign
+needs only a name and the numbers: an empty opening plays the agent's greeting, and the prompt handles the body,
+the questions and the end of the call. If the SaaS form joins opening + body + closing into `script_text`, the
+engine still plays only the opening, but the form should send the opening alone.
 
 While the user types the opening line, call `POST /vodafone/campaigns/script-check` and show `played_opening`
 ("The bot will say: …") and the `warnings` under the field.
