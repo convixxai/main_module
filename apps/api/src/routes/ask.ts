@@ -1009,9 +1009,13 @@ ${answerPromptBlock}` };
         }
         openaiResult = r;
       } else {
+        // Live capture removed the SAVE tools, so this tenant left the tool path,
+        // which never gives the reply less than 200 tokens: keep that floor so
+        // replies are as long as before (Wisteria: llm_max_tokens 150).
+        const replyTok = live ? Math.max(maxTok, 200) : maxTok;
         openaiResult = onLlmTextDelta
-          ? await streamChatOpenAI(ragMessages, maxTok, onLlmTextDelta, trace, openaiOpts)
-          : await chatOpenAI(ragMessages, maxTok, trace, openaiOpts);
+          ? await streamChatOpenAI(ragMessages, replyTok, onLlmTextDelta, trace, openaiOpts)
+          : await chatOpenAI(ragMessages, replyTok, trace, openaiOpts);
       }
     } catch (e) {
       openaiCallError = formatOpenAIClientError(e);
