@@ -80,6 +80,7 @@ import {
 import type { CallEvent, OutboundFrame } from "../types/telephony-provider";
 import { startVodafoneCallLog, endVodafoneCallLog, noteVodafoneCallLanguage } from "../services/vodafone-call-log";
 import { loadCallToolset, type CaptureLine } from "../services/crm-tools/toolset";
+import { checkCampaignOpening, isFinalGoodbye } from "../services/campaign-script";
 import {
   createSession,
   removeSession,
@@ -170,6 +171,48 @@ interface VodafoneCallState {
   mediaFrameCount: number;
   /** What was said on the call (bot + customer), for CRM live capture. */
   conversation: CaptureLine[];
+  /** The bot's last reply was a final goodbye: end the call once it has played. */
+  hangupAfterPlayback: boolean;
+  hangupTimer: ReturnType<typeof setTimeout> | null;
+  log: FastifyInstance["log"];
+}
+
+/**
+ * Auto hang-up (2026-11-28): the bot could not end a call, so after its
+ * goodbye the line stayed open, the caller said "Hello" and the bot started
+ * its introduction again. Now, once a final goodbye (services/campaign-script
+ * isFinalGoodbye) has finished playing and the caller stays quiet for
+ * HANGUP_GRACE_MS, VI's documented `exit` is sent, and the socket is closed
+ * if VI has not ended the call by then. The caller speaking cancels it.
+ * Off with VODAFONE_AUTO_HANGUP=false.
+ */
+const AUTO_HANGUP_ENABLED = String(process.env.VODAFONE_AUTO_HANGUP ?? "true").toLowerCase() !== "false";
+const HANGUP_GRACE_MS = 1500;
+const HANGUP_CLOSE_AFTER_EXIT_MS = 3000;
+
+function cancelHangup(state: VodafoneCallState): void {
+  state.hangupAfterPlayback = false;
+  if (state.hangupTimer) {
+    clearTimeout(state.hangupTimer);
+    state.hangupTimer = null;
+  }
+}
+
+function scheduleHangup(streamId: string, state: VodafoneCallState): void {
+  if (state.hangupTimer) return;
+  state.hangupTimer = setTimeout(() => {
+    state.hangupTimer = null;
+    const { session, ws, adapter } = state;
+    if (!state.hangupAfterPlayback || session.isClosing || state.processing || session.inboundBytes > 0) return;
+    state.log.info({ streamId }, "vodafone-voicebot: goodbye played, ending the call (VI exit)");
+    if (adapter.buildExitFrame) sendFrames(ws, adapter.buildExitFrame(streamId));
+    setTimeout(() => {
+      if (ws.readyState === ws.OPEN) {
+        state.log.info({ streamId }, "vodafone-voicebot: VI did not end the call after exit, closing the stream");
+        ws.close(1000, "call completed");
+      }
+    }, HANGUP_CLOSE_AFTER_EXIT_MS);
+  }, HANGUP_GRACE_MS);
 }
 
 /**
@@ -841,7 +884,17 @@ async function handleStart(app: FastifyInstance, ws: WebSocket, urlCustomerId: s
   session.errorText = errorText ?? undefined;
   session.greetingText = greetingText ?? undefined;
   session.voiceRagCustomerCache = { systemPrompt, defaultNoKb: null };
-  const campaignGreetingText = campaign?.scriptText?.trim() || null;
+  // Only the opening of a campaign script is played (up to the first
+  // question, no goodbye): a whole pasted script made leads hang up on
+  // 2026-11-28 (services/campaign-script.ts). Empty: the agent's greeting.
+  const openingCheck = checkCampaignOpening(campaign?.scriptText);
+  const campaignGreetingText = openingCheck.opening || null;
+  if (openingCheck.trimmed) {
+    app.log.info(
+      { streamId: event.streamId, campaignId: campaign?.id, warnings: openingCheck.warnings },
+      "vodafone-voicebot: campaign script trimmed to its opening"
+    );
+  }
 
   // The customer on the line: never one of the tenant's own numbers.
   const ownNumbers = await tenantOwnNumbers(
@@ -923,6 +976,9 @@ async function handleStart(app: FastifyInstance, ws: WebSocket, urlCustomerId: s
     agentPinned,
     customerPhone: customerNumber,
     conversation: [],
+    hangupAfterPlayback: false,
+    hangupTimer: null,
+    log: app.log,
   };
   // Ignore the caller until the opening line / campaign script has finished
   // playing. Without this, a "Hello" said on picking up (while the agent and
@@ -1429,6 +1485,7 @@ async function answerUtteranceBatch(
   });
   noteRoutedAgent(app, streamId, state, askResult.agent_id);
   if (askResult.answer.trim()) state.conversation.push({ role: "bot", text: askResult.answer.trim() });
+  state.hangupAfterPlayback = AUTO_HANGUP_ENABLED && isFinalGoodbye(askResult.answer);
   app.log.info(
     { streamId, askMs: askResult.response_time_ms, agentId: session.agentId, voice: `${state.ttsConfig.provider}/${state.ttsConfig.speaker ?? "default"}`, pipelineTimings: askResult.pipeline_timings ?? null },
     "vodafone-voicebot: ask pipeline done (batch)"
@@ -1571,6 +1628,7 @@ async function answerUtteranceStreaming(
   });
   noteRoutedAgent(app, streamId, state, askResult.agent_id);
   if (askResult.answer.trim()) state.conversation.push({ role: "bot", text: askResult.answer.trim() });
+  state.hangupAfterPlayback = AUTO_HANGUP_ENABLED && isFinalGoodbye(askResult.answer);
   app.log.info(
     { streamId, askMs: askResult.response_time_ms, agentId: session.agentId, voice: `${state.ttsConfig.provider}/${state.ttsConfig.speaker ?? "default"}`, pipelineTimings: askResult.pipeline_timings ?? null },
     "vodafone-voicebot: ask pipeline done (streaming)"
@@ -1652,6 +1710,8 @@ function markPlaybackDone(session: VoicebotSession): void {
   // This is just a defensive clear for the instant the flag flips.
   session.inboundPcm = [];
   session.inboundBytes = 0;
+  const state = calls.get(session.streamSid);
+  if (state?.hangupAfterPlayback) scheduleHangup(session.streamSid, state);
 }
 
 /**
@@ -1783,6 +1843,7 @@ export async function vodafoneVoicebotRoutes(app: FastifyInstance): Promise<void
               if (isSpeech) {
                 // Caller is speaking — buffer this chunk and cancel any pending
                 // silence timer (still talking, don't cut them off).
+                if (state.hangupAfterPlayback) cancelHangup(state); // they still want to talk
                 state.session.inboundPcm.push(event.pcm16);
                 state.session.inboundBytes += event.pcm16.length;
                 clearSilenceTimer(streamId!);

@@ -103,7 +103,6 @@ export async function vodafoneReportRoutes(app: FastifyInstance) {
     const customerId = request.customerId!;
     const campaign = await loadVodafoneCampaign(customerId, id);
     if (!campaign) return reply.status(404).send({ error: "Vodafone campaign not found" });
-    const leads = await leadCounts(campaign.id);
     let vi: Awaited<ReturnType<typeof getObdCampaignStatus>> | null = null;
     let viError: string | null = null;
     try {
@@ -112,6 +111,26 @@ export async function vodafoneReportRoutes(app: FastifyInstance) {
       viError = err instanceof VodafoneObdError ? err.message : String(err);
     }
     const b = vi?.baseDetails;
+    // VI has finished dialing (nothing queued, every number tried, outside the
+    // window or ended): leads still "pending" were dialed and never connected
+    // (no answer / busy). VI's status has only counts, not numbers, so this is
+    // the earliest point they can be told apart. Seen 2026-11-28: such leads
+    // stayed "pending" forever.
+    if (
+      b &&
+      num(b.remainingNumbersInQueue) === 0 &&
+      num(b.totalCallInitiated) > 0 &&
+      num(b.totalCallInitiated) >= num(b.totalBaseReceived) &&
+      /out of campaign time window|complete|expired|stopped|ended/i.test(String(vi?.currentStatus ?? ""))
+    ) {
+      const upd = await pool.query(
+        `UPDATE outbound_campaign_leads SET status = 'failed', last_attempt_at = COALESCE(last_attempt_at, NOW())
+          WHERE campaign_id = $1 AND status = 'pending'`,
+        [campaign.id]
+      );
+      if (upd.rowCount) request.log.info({ campaignId: campaign.id, leads: upd.rowCount }, "vodafone-reports: dialed leads that never connected marked failed");
+    }
+    const leads = await leadCounts(campaign.id);
     return reply.send({
       campaign: publicCampaign(campaign),
       status: {

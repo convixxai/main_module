@@ -655,6 +655,53 @@ async function extractCaptureFields(
   return out;
 }
 
+// Rules applied to every backup save before it is sent (2026-11-28 calls):
+// - a polite goodbye after a booked visit ("no, thanks, you can cut the call")
+//   turned the outcome into "Not interested": a positive outcome is never
+//   replaced by a negative one here (an explicit "Do Not Call" still is);
+// - notes / questions were replaced every turn (only the last one survived):
+//   they are now added to what is saved;
+// - plan/time fields got descriptions instead of a day or time
+//   ("Customer asked how to visit"): those are dropped.
+const OUTCOME_FIELD_RE = /(outcome|disposition|lead_?status|call_?status|result)/i;
+const POSITIVE_OUTCOME_RE = /(interested|visit|callback|call\s*back|brochure|booked|shop|investor|business|qualified|converted)/i;
+const NEGATIVE_OUTCOME_RE = /(not\s*interested|no\s*answer|budget\s*issue|wrong\s*number)/i;
+const DO_NOT_CALL_RE = /(do\s*not\s*call|dnc)/i;
+const APPEND_FIELD_RE = /^(notes?|remarks?|comments?|summary)$|question/i;
+const TIME_FIELD_RE = /(plan|time|slot|schedule)/i;
+const APPEND_MAX_CHARS = 200; // runCustomTool sends at most 200 characters per field
+
+/** Edits `values` in place; returns the fields left out. */
+export function applyCaptureRules(values: Record<string, string>, saved: Record<string, string>): string[] {
+  const dropped: string[] = [];
+  for (const [k, v] of Object.entries(values)) {
+    const before = saved[k];
+    if (OUTCOME_FIELD_RE.test(k) && before) {
+      const isPositive = (s: string) => POSITIVE_OUTCOME_RE.test(s) && !NEGATIVE_OUTCOME_RE.test(s);
+      if (isPositive(before) && NEGATIVE_OUTCOME_RE.test(v) && !DO_NOT_CALL_RE.test(v)) {
+        delete values[k];
+        dropped.push(k);
+        continue;
+      }
+    }
+    if (TIME_FIELD_RE.test(k) && /^(customer|caller|lead|user)\b/i.test(v)) {
+      delete values[k];
+      dropped.push(k);
+      continue;
+    }
+    if (APPEND_FIELD_RE.test(k) && before && !sameValue(before, v)) {
+      if (before.toLowerCase().includes(v.toLowerCase())) {
+        delete values[k]; // already part of the saved text
+        continue;
+      }
+      let joined = `${before}; ${v}`;
+      while (joined.length > APPEND_MAX_CHARS && joined.includes("; ")) joined = joined.slice(joined.indexOf("; ") + 2); // oldest part goes first
+      values[k] = joined.slice(-APPEND_MAX_CHARS);
+    }
+  }
+  return dropped;
+}
+
 function queueLiveCapture(
   captureTools: { name: string; row: CustomToolRow; fields: string[] }[],
   getLines: () => CaptureLine[],
@@ -701,6 +748,8 @@ function queueLiveCapture(
             const saved = { ...callWriteState(callKey).sent };
             const values = await extractCaptureFields(t.row, t.fields, lines, from, saved, opts.model, opts.companyPrompt);
             r.done[t.name] = lines.length; // these lines are handled (a failure leaves them for the next run)
+            const dropped = applyCaptureRules(values, callWriteState(callKey).sent);
+            if (dropped.length > 0) ctx.log?.info({ tool: t.name, dropped }, "crm-tools: live capture kept the saved values");
             if (Object.keys(values).length === 0) continue;
             const result = submitCapture(t.row, values, ctx, companyId, callKey, t.name);
             ctx.log?.info(

@@ -25,7 +25,8 @@ import { randomUUID } from "crypto";
 import { pool } from "../config/db";
 import { apiKeyAuth, AuthenticatedRequest } from "../middleware/auth";
 import { getTelephonySettings } from "../services/telephony-settings";
-import { isCallingEnabled, CALLING_DISABLED_ERROR } from "../services/customer-settings";
+import { isCallingEnabled, CALLING_DISABLED_ERROR, getCustomerSettings } from "../services/customer-settings";
+import { checkCampaignOpening } from "../services/campaign-script";
 import { recordCallingEvent } from "../services/calling-switch";
 import { resolvePhoneNumberById } from "../services/company-phone-numbers";
 import {
@@ -55,9 +56,15 @@ const phoneList = z.array(leadInputSchema).min(1).max(MAX_NUMBERS_PER_REQUEST);
 
 const createSchema = z.object({
   name: z.string().min(1).max(200),
-  /** First line the bot speaks when the lead answers (also seeded into the call's chat history). */
-  script_text: z.string().min(1).max(4000),
-  language_code: z.string().default("en-IN"),
+  /**
+   * Optional opening: the first line the bot speaks when the lead answers
+   * (also seeded into the call's chat history). Only the part up to the first
+   * question is played (services/campaign-script.ts). Empty or omitted: the
+   * agent's greeting is played (the whole script then lives in the agent prompt).
+   */
+  script_text: z.string().max(4000).optional(),
+  /** Optional call language; omitted = the tenant's default language (it was en-IN). */
+  language_code: z.string().min(2).max(20).optional(),
   /** Numbers VI should dial. Optional: add later with POST /vodafone/campaigns/:id/leads. */
   phone_numbers: phoneList.optional(),
   /** company_phone_numbers id used as the outbound DNI; omitted = tenant DNI, else primary number. */
@@ -425,6 +432,15 @@ export async function vodafoneCampaignRoutes(app: FastifyInstance) {
       app.log.warn({ err, viCampaignId }, "vodafone-campaigns: getsampleBaseHeads failed, using default base variables");
     }
 
+    // Optional script and language (columns stay NOT NULL: '' = no script).
+    const scriptText = (d.script_text ?? "").trim();
+    const scriptCheck = checkCampaignOpening(scriptText);
+    let languageCode = d.language_code?.trim() || "";
+    if (!languageCode) {
+      const cs = await getCustomerSettings(customerId).catch(() => null);
+      languageCode = cs?.default_language_code?.trim() || "en-IN";
+    }
+
     const id = randomUUID();
     const inserted = await pool.query(
       `INSERT INTO outbound_campaigns (
@@ -432,7 +448,7 @@ export async function vodafoneCampaignRoutes(app: FastifyInstance) {
          telephony_provider_id, vi_flow_id, vi_campaign_id, vi_campaign_ref_id, vi_base_variable_names, agent_id
        ) VALUES ($1,$2,$3,$4,$5,NULL,'ready',$6,'vodafone',$7,$8,$9,$10,$11)
        RETURNING *`,
-      [id, customerId, d.name, d.script_text, d.language_code, d.phone_number_id ?? null, viFlowId, viCampaignId, viCampaignRefId, baseVars, d.agent_id ?? null]
+      [id, customerId, d.name, scriptText, languageCode, d.phone_number_id ?? null, viFlowId, viCampaignId, viCampaignRefId, baseVars, d.agent_id ?? null]
     );
     let campaign = inserted.rows[0];
 
@@ -501,8 +517,27 @@ export async function vodafoneCampaignRoutes(app: FastifyInstance) {
       vi_campaign_name: viName,
       leads,
       campaign: publicCampaign(campaign),
+      /**
+       * What a call plays as the opening, and warnings to show the user
+       * (goodbye in the script, no question, too long, text after the question).
+       * Empty opening: the agent's greeting is played.
+       */
+      script_check: {
+        played_opening: scriptCheck.opening,
+        uses_agent_greeting: !scriptCheck.opening,
+        trimmed: scriptCheck.trimmed,
+        warnings: scriptCheck.warnings,
+      },
       vi_status: viStatus,
     });
+  });
+
+  // Live check while the script is typed in the SaaS form (no campaign needed).
+  app.post("/vodafone/campaigns/script-check", { preHandler: apiKeyAuth }, async (request: AuthenticatedRequest, reply) => {
+    const body = z.object({ script_text: z.string().max(4000).optional() }).safeParse(request.body ?? {});
+    if (!body.success) return reply.status(400).send({ error: body.error.flatten() });
+    const c = checkCampaignOpening(body.data.script_text ?? "");
+    return reply.send({ played_opening: c.opening, uses_agent_greeting: !c.opening, trimmed: c.trimmed, warnings: c.warnings });
   });
 
   // The calling numbers (DNIs) VI accepts for this customer's Flow, with the

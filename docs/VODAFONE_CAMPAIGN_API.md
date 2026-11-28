@@ -74,6 +74,7 @@ The provider must be `vodafone` and enabled.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/vodafone/campaigns` | Create, upload the numbers and start, in one call |
+| POST | `/vodafone/campaigns/script-check` | Check an opening script while it is typed: `{ "script_text": "..." }` returns what a call plays and the warnings |
 | GET | `/vodafone/campaigns` | List Vodafone campaigns |
 | GET | `/vodafone/active-dnis` | Calling numbers Vodafone accepts on the Flow, with matching `phone_number_id` |
 | GET | `/vodafone/campaigns/{id}` | Status: local lead counts and VI's live counts |
@@ -91,7 +92,7 @@ Content-Type: application/json
 
 {
   "name": "AMC renewal - Nov",
-  "script_text": "नमस्कार, मी Aqua Home कडून बोलत आहे...",
+  "script_text": "नमस्कार, मी Aqua Home कडून बोलत आहे. तुमच्या AMC renewal बद्दल बोलायचं होतं. एक मिनिट बोलू शकतो का?",
   "language_code": "mr-IN",
   "agent_id": "<engine agent uuid>",
   "phone_number_id": "<company phone number uuid>",
@@ -111,8 +112,8 @@ Content-Type: application/json
 | Field | Required | Default / notes |
 |---|---|---|
 | `name` | yes | Max 200 chars. VI allows only unique names of up to 50 characters, so the name sent to VI is cut to 50, and a name already used on the account gets a date/time suffix (`New Test 07 Nov 12:22`). The response field `vi_campaign_name` is the name VI shows. Convixx keeps the full name |
-| `script_text` | yes | First line the bot speaks. Max 4000 chars |
-| `language_code` | no | `en-IN`. Applies to the whole call |
+| `script_text` | no | The **opening only**: the first line the bot speaks, short, ending with a question. A call plays it up to the first question and never plays goodbye lines; the pitch and the closing belong in the agent prompt. Empty or omitted: the agent's greeting is played. Max 4000 chars |
+| `language_code` | no | The tenant's default language (was `en-IN`). Applies to the whole call |
 | `phone_numbers` | no | Up to 50,000 per request, in any format. Duplicates are removed by their last 10 digits; invalid numbers are skipped |
 | `phone_number_id` | no | The outbound DNI. Default: the tenant `dni`, else the primary number |
 | `agent_id` | no | Default: the DNI number's default agent, else the oldest active agent |
@@ -132,11 +133,41 @@ Content-Type: application/json
   "started": true,
   "window": { "fromdate": "2026-11-07", "todate": "2026-11-09", "fromtime": "10:00:00", "totime": "19:00:00" },
   "leads": { "received": 2, "valid": 2, "invalid": 0, "duplicates": 0, "pushed": 2 },
-  "campaign": { "id": "<uuid>", "status": "running", "provider": "vodafone", "vi_campaign_id": "...", "...": "..." }
+  "campaign": { "id": "<uuid>", "status": "running", "provider": "vodafone", "vi_campaign_id": "...", "...": "..." },
+  "script_check": {
+    "played_opening": "नमस्कार, मी Aqua Home कडून बोलत आहे. तुमच्या AMC renewal बद्दल बोलायचं होतं. एक मिनिट बोलू शकतो का?",
+    "uses_agent_greeting": false,
+    "trimmed": false,
+    "warnings": []
+  }
 }
 ```
 
-Save `campaign.id` and use it for status, leads, start, pause and delete.
+Save `campaign.id` and use it for status, leads, start, pause and delete. Show `script_check.warnings` to the user
+(the same list `/vodafone/campaigns/script-check` returns):
+
+- the script contains a goodbye line (it is not played: a goodbye in the opening makes the lead hang up);
+- the opening does not end with a question;
+- only the text up to the first question is played (the rest is skipped);
+- the opening is longer than 250 characters (about 15 s).
+
+## SaaS campaign form (what to show)
+
+| Field | Label in the form | Helper text under the field |
+|---|---|---|
+| `name` | Campaign name **(required)** | Shown in reports. Vodafone shortens it to 50 characters. |
+| `phone_numbers` | Numbers to call **(required to start)** | One per line, or upload a file. Can be added later. |
+| `script_text` | Opening line **(optional)** | Only the first line the bot says when the customer picks up: 1 or 2 short sentences ending with a question, e.g. "…एक मिनिट बोलू शकते का?". Do not paste the pitch or the goodbye here: they go in the agent prompt. **If you added the script in the agent prompt, ignore this field** (the agent's greeting is played). |
+| `language_code` | Call language **(optional)** | Default: your account's default language. **If the agent prompt already sets the language, ignore this field.** |
+| `agent_id` | Agent **(optional)** | Default: the number's default agent. Pick the agent whose prompt has the call script. |
+| `phone_number_id` | Calling number **(optional)** | Default: your Vodafone number. |
+| `fromdate`, `todate`, `fromtime`, `totime` | Dialing window **(optional)** | Default: today, 9 am to 9 pm. |
+| `dial_timeout_seconds`, `retry_*` | Ringing time and retries **(optional)** | Default: 15 s ringing, no retries. |
+
+Put a short note above the optional fields: **"If you added the script in the agent prompt, ignore these fields."**
+
+While the user types the opening line, call `POST /vodafone/campaigns/script-check` and show `played_opening`
+("The bot will say: …") and the `warnings` under the field.
 
 ### Errors
 
