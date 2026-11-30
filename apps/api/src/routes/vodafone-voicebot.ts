@@ -1036,15 +1036,17 @@ async function handleStart(app: FastifyInstance, ws: WebSocket, urlCustomerId: s
     session.greetingText ||
     resolveDefaultGreeting(session.defaultLanguageCode ?? "en-IN", ttsConfig.voiceGender);
   state.conversation.push({ role: "bot", text: greeting });
-  if (campaignGreetingText) {
+  if (session.mode === "outbound") {
     // runAskPipeline loads history from chat_messages: without this, the
-    // lead's first reply ("yes, confirmed") reaches the LLM with no idea
-    // what the bot just asked.
+    // lead's first reply ("yes, confirmed", "हा बोला") reaches the LLM with no
+    // idea what the bot just asked. Seeded for every campaign call, also when
+    // the campaign has no script and the agent's greeting plays (2026-11-30:
+    // "हा बोला ना" got "अजून काही मदत करू शकते का?"). Not awaited: no delay.
     pool
       .query(`INSERT INTO chat_messages (session_id, role, content, source) VALUES ($1, 'assistant', $2, $3)`, [
         chatSessionId,
-        encrypt(campaignGreetingText),
-        "vodafone-obd-script",
+        encrypt(greeting),
+        campaignGreetingText ? "vodafone-obd-script" : "vodafone-obd-greeting",
       ])
       .catch((err) => app.log.warn({ err, chatSessionId }, "vodafone-voicebot: failed to seed campaign script into chat history"));
   }
