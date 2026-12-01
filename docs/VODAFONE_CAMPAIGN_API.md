@@ -216,6 +216,31 @@ Every Vodafone call that reaches the bot gets one row in the engine's call log (
 - **Campaign link.** A campaign call links to its number (`outbound_campaign_leads.session_id`), so it is listed under its campaign.
 - **Turning it off.** Set `VODAFONE_CALL_LOG_ENABLED=false` in the engine's `.env` and restart. Already-written rows are kept.
 
+## Vodafone event log (everything VI sends)
+
+Every thing VI sends the engine is logged, including streams that never become a call. Each event goes to the app log (`msg: "vodafone-event"`) and to the `vodafone_event_log` table (migration 029). Passwords and tokens are redacted.
+
+| source | event | When |
+|---|---|---|
+| `ws` | `ws_connect` | VI opened the voicebot WebSocket: `remote_ip`, user agent, URL |
+| `ws` | `ws_message` | Every non-audio message, as received (`connected`, `start`, `stop`, `dtmf`, `mark`, unknown ones). `payload.parsedAs` is null when the engine did not recognise it |
+| `ws` | `ws_error` | Socket error |
+| `ws` | `ws_close` | Stream closed: `code`, `reason`, `started` (false = VI connected but never sent `start`), message counts per event, audio frames and bytes (audio is counted, not stored). `duration_ms` = connection time |
+| `obd_api` | `api_response` / `api_error` | Each OBD Campaign API reply (status, `duration_ms`, request and response body), or no reply (network error) |
+| `report_api` | `api_response` / `api_error` | The same for the Pull Report API |
+
+```sql
+-- Did VI connect at all today, and how did each stream end?
+SELECT created_at AT TIME ZONE 'Asia/Kolkata' AS ist, event, remote_ip, stream_id, payload
+  FROM vodafone_event_log
+ WHERE source = 'ws' AND created_at > now() - interval '1 day'
+ ORDER BY created_at;
+```
+
+- **Written in the background.** Nothing waits for it. If the table is missing, the engine warns once and writes the app log only.
+- **Retention.** Rows older than `VODAFONE_EVENT_LOG_RETENTION_DAYS` (default 30) are deleted every 6 hours.
+- **Turning it off.** `VODAFONE_EVENT_LOG=false` in the engine's `.env`, then restart. This replaces `VODAFONE_RAW_EVENT_LOG`.
+
 | Method | Endpoint | Returns |
 |---|---|---|
 | GET | `/vodafone/reports/history` | Calls, newest first. Filters: `from`, `to` (IST dates), `direction` (`outbound` = campaign, `inbound`), `campaign_id`, `outcome` (`connected` / `missed` / `live`), `number`, `limit` (max 500), `offset` |

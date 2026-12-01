@@ -79,6 +79,7 @@ import {
 } from "../services/voice-language-infer";
 import type { CallEvent, OutboundFrame } from "../types/telephony-provider";
 import { startVodafoneCallLog, endVodafoneCallLog, noteVodafoneCallLanguage } from "../services/vodafone-call-log";
+import { initVodafoneEventLog, logVodafoneEvent, parseVodafoneBody } from "../services/vodafone-event-log";
 import { loadCallToolset, type CaptureLine } from "../services/crm-tools/toolset";
 import { checkCampaignOpening, isFinalGoodbye } from "../services/campaign-script";
 import {
@@ -1764,38 +1765,112 @@ function clearSilenceTimer(streamId: string): void {
 }
 
 /**
- * Logs every non-audio message VI sends (connected, start, stop, dtmf, mark,
- * anything unknown) exactly as received, for troubleshooting: the adapter
- * keeps only the fields it uses, so without this a field VI adds is never
- * seen. Audio (`media`) frames are skipped: they are many per second and
- * carry only base64 audio. Turn off with VODAFONE_RAW_EVENT_LOG=false.
+ * Every message VI sends is logged (services/vodafone-event-log.ts): each
+ * non-audio message (connected, start, stop, dtmf, mark, anything unknown)
+ * exactly as received, since the adapter keeps only the fields it uses.
+ * Audio (`media`) frames are many per second and carry only base64 audio:
+ * they are counted, and the counts are logged when the stream closes.
  */
-const RAW_EVENT_LOG_ENABLED = String(process.env.VODAFONE_RAW_EVENT_LOG ?? "true").toLowerCase() !== "false";
-const RAW_EVENT_LOG_MAX_CHARS = 16_384;
+const MEDIA_SNIFF_MAX_CHARS = 16_384;
 const MEDIA_EVENT_RE = /"event"\s*:\s*"media"/;
 
 export function isViMediaMessage(text: string): boolean {
   // Media frames are the large ones; control messages are a few hundred bytes.
-  if (text.length > RAW_EVENT_LOG_MAX_CHARS) return true;
+  if (text.length > MEDIA_SNIFF_MAX_CHARS) return true;
   return MEDIA_EVENT_RE.test(text);
 }
 
-function logRawViMessage(app: FastifyInstance, urlCustomerId: string, streamId: string | null, text: string): void {
-  if (!RAW_EVENT_LOG_ENABLED) return;
-  try {
-    if (isViMediaMessage(text)) return;
-    app.log.info({ urlCustomerId, streamId, raw: text }, "vodafone-voicebot: raw VI message");
-  } catch {
-    // Logging must never affect the call.
-  }
+/** What VI sent on one WebSocket, for the close event. */
+interface ViStreamStats {
+  connectedAt: number;
+  messages: number;
+  controlMessages: number;
+  mediaFrames: number;
+  mediaBytes: number;
+  firstMediaAt: number | null;
+  lastMessageAt: number | null;
+  unparsed: number;
+  events: Record<string, number>;
+}
+
+function viRemoteIp(request: { ip: string; headers: Record<string, string | string[] | undefined> }): string {
+  const first = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h)?.split(",")[0]?.trim();
+  return first(request.headers["x-real-ip"]) || first(request.headers["x-forwarded-for"]) || request.ip;
 }
 
 export async function vodafoneVoicebotRoutes(app: FastifyInstance): Promise<void> {
+  initVodafoneEventLog(app.log);
   app.get<{ Params: { customerId: string } }>(
     "/telephony/vodafone/voicebot/:customerId",
     { websocket: true },
     (socket, request) => {
       const { customerId } = request.params;
+      const remoteIp = viRemoteIp(request);
+      const stats: ViStreamStats = {
+        connectedAt: Date.now(),
+        messages: 0,
+        controlMessages: 0,
+        mediaFrames: 0,
+        mediaBytes: 0,
+        firstMediaAt: null,
+        lastMessageAt: null,
+        unparsed: 0,
+        events: {},
+      };
+      let streamId: string | null = null;
+      let callId: string | null = null;
+
+      logVodafoneEvent({
+        source: "ws",
+        event: "ws_connect",
+        customerId,
+        remoteIp,
+        payload: {
+          url: request.url,
+          userAgent: request.headers["user-agent"] ?? null,
+          forwardedFor: request.headers["x-forwarded-for"] ?? null,
+          protocol: request.headers["sec-websocket-protocol"] ?? null,
+        },
+      });
+
+      // Registered before any early close so a rejected stream is logged too.
+      socket.on("error", (err: Error) => {
+        logVodafoneEvent({
+          source: "ws",
+          event: "ws_error",
+          customerId,
+          streamId,
+          callId,
+          remoteIp,
+          payload: { error: err?.message ?? String(err) },
+        });
+      });
+      socket.on("close", (code: number, reason: Buffer) => {
+        logVodafoneEvent({
+          source: "ws",
+          event: "ws_close",
+          customerId,
+          streamId,
+          callId,
+          remoteIp,
+          durationMs: Date.now() - stats.connectedAt,
+          payload: {
+            code: code ?? null,
+            reason: reason?.toString("utf8") || null,
+            // No start: VI connected but never began a call on this stream.
+            started: streamId !== null,
+            messages: stats.messages,
+            controlMessages: stats.controlMessages,
+            unparsedMessages: stats.unparsed,
+            events: stats.events,
+            mediaFrames: stats.mediaFrames,
+            mediaBytes: stats.mediaBytes,
+            firstMediaAfterMs: stats.firstMediaAt ? stats.firstMediaAt - stats.connectedAt : null,
+            lastMessageAgoMs: stats.lastMessageAt ? Date.now() - stats.lastMessageAt : null,
+          },
+        });
+      });
+
       const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       if (!uuidRe.test(customerId)) {
         socket.close(4400, "invalid customerId");
@@ -1803,13 +1878,37 @@ export async function vodafoneVoicebotRoutes(app: FastifyInstance): Promise<void
       }
 
       const adapterForParsing = new VodafoneAdapter();
-      let streamId: string | null = null;
 
       socket.on("message", (raw: Buffer) => {
         void (async () => {
           const text = raw.toString("utf8");
-          logRawViMessage(app, customerId, streamId, text);
+          stats.messages += 1;
+          stats.lastMessageAt = Date.now();
+          const isMedia = isViMediaMessage(text);
           const event = adapterForParsing.parseInboundMessage(text);
+          if (event?.type === "start") {
+            streamId = event.streamId;
+            callId = event.callId || null;
+          }
+          if (isMedia && event?.type === "media") {
+            stats.mediaFrames += 1;
+            stats.mediaBytes += event.pcm16.length;
+            if (stats.firstMediaAt === null) stats.firstMediaAt = stats.lastMessageAt;
+          } else {
+            stats.controlMessages += 1;
+            if (!event) stats.unparsed += 1;
+            const name = event?.type ?? "unparsed";
+            stats.events[name] = (stats.events[name] ?? 0) + 1;
+            logVodafoneEvent({
+              source: "ws",
+              event: "ws_message",
+              customerId,
+              streamId,
+              callId,
+              remoteIp,
+              payload: { parsedAs: event?.type ?? null, message: isMedia ? { tooLarge: text.length } : parseVodafoneBody(text) },
+            });
+          }
           if (!event) return;
 
           switch (event.type) {

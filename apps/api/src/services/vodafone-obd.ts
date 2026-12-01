@@ -42,6 +42,7 @@
 // ============================================================
 
 import { getTelephonySettings, getDecryptedCredentials, type VodafoneObdCredentials } from "./telephony-settings";
+import { fetchFromVodafone, parseVodafoneBody } from "./vodafone-event-log";
 
 const OBD_API_BASE = "https://cts.myvi.in:8443/Cpaas/api/v1/obdcampaignapi";
 
@@ -61,15 +62,10 @@ const tokenCache = new Map<string, { idToken: string; expiresAt: number }>();
 // Refresh a little before actual expiry so an in-flight request never races the deadline.
 const TOKEN_SAFETY_MARGIN_MS = 5 * 60_000;
 
-async function obdFetch<T>(path: string, init: RequestInit): Promise<T> {
-  const response = await fetch(`${OBD_API_BASE}/${path}`, init);
-  const text = await response.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = text;
-  }
+async function obdFetch<T>(customerId: string, path: string, init: RequestInit): Promise<T> {
+  // Logs every VI reply (services/vodafone-event-log.ts).
+  const response = await fetchFromVodafone("obd_api", `${OBD_API_BASE}/${path}`, init, customerId);
+  const body = parseVodafoneBody(response.text);
   if (!response.ok) {
     throw new VodafoneObdError(
       `VI OBD API ${path} returned HTTP ${response.status}`,
@@ -120,7 +116,7 @@ export async function getObdAuthToken(customerId: string): Promise<string> {
     );
   }
 
-  const res = await obdFetch<ObdAuthTokenResponse>("AuthToken", {
+  const res = await obdFetch<ObdAuthTokenResponse>(customerId, "AuthToken", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: creds.username, password: creds.password }),
@@ -138,7 +134,7 @@ export function invalidateObdTokenCache(customerId: string): void {
 async function authedObdFetch<T>(customerId: string, path: string, body: unknown): Promise<T> {
   const send = async () => {
     const token = await getObdAuthToken(customerId);
-    return obdFetch<T>(path, {
+    return obdFetch<T>(customerId, path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -362,15 +358,10 @@ const reportTokenCache = new Map<string, { idToken: string; expiresAt: number }>
 
 export type PullReportCallType = 1 | 2 | 3 | 4;
 
-async function reportFetch<T>(path: string, init: RequestInit): Promise<T> {
-  const response = await fetch(`${REPORT_API_BASE}/${path}`, init);
-  const text = await response.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = text;
-  }
+async function reportFetch<T>(customerId: string, path: string, init: RequestInit): Promise<T> {
+  // Logs every VI reply (services/vodafone-event-log.ts).
+  const response = await fetchFromVodafone("report_api", `${REPORT_API_BASE}/${path}`, init, customerId);
+  const body = parseVodafoneBody(response.text);
   if (!response.ok) {
     throw new VodafoneObdError(`VI Pull Report API ${path} returned HTTP ${response.status}`, response.status, body);
   }
@@ -385,7 +376,7 @@ async function getPullReportToken(customerId: string, dni: string): Promise<stri
   if (!creds.username || !creds.password) {
     throw new VodafoneObdError("Vodafone credentials are missing username/password", 400);
   }
-  const res = await reportFetch<{ idToken?: string; expiresIn?: number }>("authenticatepullreport", {
+  const res = await reportFetch<{ idToken?: string; expiresIn?: number }>(customerId, "authenticatepullreport", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: creds.username, password: creds.password, dni }),
@@ -451,7 +442,7 @@ export async function pullViCallReport(
 
   const send = async () => {
     const token = await getPullReportToken(customerId, params.dni);
-    return reportFetch<unknown>("pullreport", {
+    return reportFetch<unknown>(customerId, "pullreport", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
