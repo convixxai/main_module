@@ -237,8 +237,8 @@ SELECT created_at AT TIME ZONE 'Asia/Kolkata' AS ist, event, remote_ip, stream_i
  ORDER BY created_at;
 ```
 
-- **Written in the background.** Nothing waits for it. If the table is missing, the engine warns once and writes the app log only.
-- **Retention.** Rows older than `VODAFONE_EVENT_LOG_RETENTION_DAYS` (default 30) are deleted every 6 hours.
+- **Written in the background.** Nothing waits for it, and it uses its own two database connections, so a call never waits behind a log write. At most 500 writes queue; beyond that rows are skipped (the app log line is still written). If the table is missing, the engine warns once and writes the app log only.
+- **Retention.** Rows are deleted 15 days after they were added (`VODAFONE_EVENT_LOG_RETENTION_DAYS`), checked every hour.
 - **Turning it off.** `VODAFONE_EVENT_LOG=false` in the engine's `.env`, then restart. This replaces `VODAFONE_RAW_EVENT_LOG`.
 
 | Method | Endpoint | Returns |

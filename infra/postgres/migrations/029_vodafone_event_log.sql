@@ -16,7 +16,7 @@
 --     api_error           no reply (network error, timeout)
 --
 -- Passwords and tokens are redacted before writing. Rows older than
--- VODAFONE_EVENT_LOG_RETENTION_DAYS (default 30) are deleted by the engine.
+-- VODAFONE_EVENT_LOG_RETENTION_DAYS (default 15) are deleted by the engine.
 --
 -- Additive only: a new table, no foreign keys (a stream can name a customer
 -- id that does not exist, and that is exactly what we want to see).
